@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.cryptink.app.data.local.CryptInkDatabase
 import com.cryptink.app.data.local.JournalDao
+import com.cryptink.app.data.local.VaultMetadataDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -24,12 +25,20 @@ object AppModule {
             context,
             CryptInkDatabase::class.java,
             "cryptink.db"
-        ).build()
+        )
+            .fallbackToDestructiveMigration(dropAllTables = true)
+            .build()
     }
 
     @Provides
     @Singleton
     fun provideJournalDao(database: CryptInkDatabase): JournalDao {
         return database.journalDao()
+    }
+
+    @Provides
+    @Singleton
+    fun provideVaultMetadataDao(database: CryptInkDatabase): VaultMetadataDao {
+        return database.vaultMetadataDao()
     }
 }

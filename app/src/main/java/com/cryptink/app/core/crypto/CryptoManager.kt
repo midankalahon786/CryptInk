@@ -104,6 +104,44 @@ class CryptoManager @Inject constructor() {
         return String(plainBytes, Charsets.UTF_8)
     }
 
+    fun generateDataEncryptionKey(): SecretKey {
+        val keyBytes = ByteArray(32) // 256-bit DEK
+        secureRandom.nextBytes(keyBytes)
+        return try {
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            Arrays.fill(keyBytes, 0.toByte())
+        }
+    }
+
+    fun generateRecoveryKey(): CharArray {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // Excludes ambiguous 0/O, 1/I
+        val chars = CharArray(29) // 24 chars + 5 hyphens
+        var outIdx = 0
+        for (i in 0 until 24) {
+            if (i > 0 && i % 4 == 0) {
+                chars[outIdx++] = '-'
+            }
+            chars[outIdx++] = alphabet[secureRandom.nextInt(alphabet.length)]
+        }
+        return chars
+    }
+
+    fun wrapDek(dek: SecretKey, kek: SecretKey, salt: ByteArray): EncryptedPayload {
+        val dekBase64 = Base64.getEncoder().encodeToString(dek.encoded)
+        return encrypt(dekBase64, kek, salt)
+    }
+
+    fun unwrapDek(wrappedDekBase64: String, ivBase64: String, kek: SecretKey): SecretKey {
+        val dekBase64 = decrypt(wrappedDekBase64, ivBase64, kek)
+        val dekBytes = Base64.getDecoder().decode(dekBase64)
+        return try {
+            SecretKeySpec(dekBytes, "AES")
+        } finally {
+            Arrays.fill(dekBytes, 0.toByte())
+        }
+    }
+
     fun encodeBase64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
     fun decodeBase64(base64: String): ByteArray = Base64.getDecoder().decode(base64)

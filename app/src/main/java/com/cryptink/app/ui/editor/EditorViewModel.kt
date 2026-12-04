@@ -56,9 +56,9 @@ class EditorViewModel @Inject constructor(
 
     fun saveEntry(onSaved: () -> Unit) {
         val current = _uiState.value
-        val activePassword = sessionManager.sessionState.value.activePassword
+        val activeDek = sessionManager.sessionState.value.activeDek
 
-        if (activePassword == null) {
+        if (activeDek == null) {
             _uiState.update { it.copy(error = "Session locked. Re-authenticate to save.") }
             return
         }
@@ -71,10 +71,10 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, error = null) }
             val result = if (current.entryId == null) {
-                repository.createEntry(current.title, current.body, activePassword)
+                repository.createEntry(current.title, current.body, activeDek)
                     .map { Unit }
             } else {
-                repository.updateEntry(current.entryId, current.title, current.body, activePassword)
+                repository.updateEntry(current.entryId, current.title, current.body, activeDek)
             }
 
             result.fold(

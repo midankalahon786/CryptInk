@@ -20,6 +20,12 @@ interface JournalDao {
     @Query("SELECT * FROM journal_entries ORDER BY createdAt DESC LIMIT 1")
     suspend fun getLatestEntry(): JournalEntity?
 
+    @Query("SELECT * FROM journal_entries ORDER BY createdAt ASC")
+    suspend fun getAllEntriesSnapshot(): List<JournalEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntries(entries: List<JournalEntity>): List<Long>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEntry(entry: JournalEntity): Long
 

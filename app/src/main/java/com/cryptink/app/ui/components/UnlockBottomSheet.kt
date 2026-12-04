@@ -8,14 +8,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -23,9 +28,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,14 +53,16 @@ fun UnlockBottomSheet(
     subtitle: String,
     showScopeSelector: Boolean,
     isFirstTimeSetup: Boolean = false,
+    showBiometricButton: Boolean = false,
+    passphraseReminderBanner: String? = null,
     isVerifying: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
+    onBiometricClick: ((unlockAll: Boolean) -> Unit)? = null,
+    onForgotPassphraseClick: (() -> Unit)? = null,
     onConfirm: (password: CharArray, unlockAll: Boolean) -> Unit
 ) {
-    val sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden
-    )
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
     val passwordState = rememberTextFieldState()
     val confirmPasswordState = rememberTextFieldState()
     var passwordVisible by remember { mutableStateOf(false) }
@@ -62,7 +71,9 @@ fun UnlockBottomSheet(
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        if (!showBiometricButton) {
+            focusRequester.requestFocus()
+        }
     }
 
     fun charSequencesMatch(a: CharSequence, b: CharSequence): Boolean {
@@ -132,6 +143,33 @@ fun UnlockBottomSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (passphraseReminderBanner != null) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = passphraseReminderBanner,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
 
             OutlinedSecureTextField(
                 state = passwordState,
@@ -228,6 +266,41 @@ fun UnlockBottomSheet(
                             else -> "Decrypt"
                         }
                     )
+                }
+            }
+
+            if (showBiometricButton && onBiometricClick != null) {
+                OutlinedButton(
+                    onClick = {
+                        passwordState.clearText()
+                        onBiometricClick(unlockAllSelected)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    enabled = !isVerifying
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Unlock with Fingerprint")
+                }
+            }
+
+            if (!isFirstTimeSetup && onForgotPassphraseClick != null) {
+                TextButton(
+                    onClick = {
+                        passwordState.clearText()
+                        confirmPasswordState.clearText()
+                        onForgotPassphraseClick()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !isVerifying
+                ) {
+                    Text("Forgot Passphrase? Use Recovery Key")
                 }
             }
 
