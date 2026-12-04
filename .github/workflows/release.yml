@@ -1,0 +1,64 @@
+name: Build & Publish Signed Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Signed APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Keystore & Write keystore.properties
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > cryptink-release.jks
+          cat <<EOF > keystore.properties
+          storeFile=../cryptink-release.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Build Signed Release APK
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare Release Artifacts
+        run: |
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/CryptInk-${{ github.ref_name }}.apk"
+          cp app/build/outputs/mapping/release/mapping.txt "release-assets/CryptInk-${{ github.ref_name }}-mapping.txt"
+
+      - name: Clean Up Signing Files
+        if: always()
+        run: rm -f cryptink-release.jks keystore.properties
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: CryptInk ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/CryptInk-${{ github.ref_name }}.apk
+            release-assets/CryptInk-${{ github.ref_name }}-mapping.txt
