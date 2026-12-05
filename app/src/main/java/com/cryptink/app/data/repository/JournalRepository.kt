@@ -326,6 +326,49 @@ class JournalRepository @Inject constructor(
         }
     }
 
+    /**
+     * Verifies the current passphrase by unwrapping the DEK, re-wraps the same DEK
+     * with a freshly salted KEK for the new passphrase, and resets the check-in timer.
+     */
+    suspend fun changeMasterPassphrase(
+        currentPassword: CharArray,
+        newPassword: CharArray
+    ): Result<Unit> = withContext(Dispatchers.Default) {
+        try {
+            val metadata = vaultMetadataDao.getMetadata()
+                ?: return@withContext Result.failure(IllegalStateException("Vault not initialized"))
+
+            val currentSaltBytes = cryptoManager.decodeBase64(metadata.passwordSalt)
+            val currentKek = cryptoManager.deriveKey(currentPassword, currentSaltBytes)
+            val dek = cryptoManager.unwrapDek(
+                wrappedDekBase64 = metadata.wrappedDekByPassword,
+                ivBase64 = metadata.passwordWrapIv,
+                kek = currentKek
+            )
+
+            val newSalt = cryptoManager.generateSalt()
+            val newKek = cryptoManager.deriveKey(newPassword, newSalt)
+            val newWrapped = cryptoManager.wrapDek(dek, newKek, newSalt)
+
+            vaultMetadataDao.upsertMetadata(
+                metadata.copy(
+                    passwordSalt = newWrapped.salt,
+                    passwordWrapIv = newWrapped.iv,
+                    wrappedDekByPassword = newWrapped.cipherText,
+                    lastPassphraseVerifiedAt = System.currentTimeMillis(),
+                    biometricUnlocksSincePassphrase = 0
+                )
+            )
+
+            sessionManager.unlockAll(dek)
+            Result.success(Unit)
+        } catch (e: AEADBadTagException) {
+            Result.failure(IllegalArgumentException("Current passphrase is incorrect", e))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun createEntry(
         title: String,
         body: String,
@@ -402,8 +445,9 @@ class JournalRepository @Inject constructor(
 
     suspend fun exportEncryptedBackupJson(): Result<String> = withContext(Dispatchers.IO) {
         try {
+            val folders = folderDao.getAllFoldersSnapshot()
             val entries = journalDao.getAllEntriesSnapshot()
-            val json = backupManager.serializeToJson(entries)
+            val json = backupManager.serializeToJson(folders, entries)
             Result.success(json)
         } catch (e: Exception) {
             Result.failure(e)
@@ -413,11 +457,35 @@ class JournalRepository @Inject constructor(
     suspend fun importEncryptedBackupJson(rawJson: String): Result<Int> = withContext(Dispatchers.IO) {
         try {
             val parsed = backupManager.parseFromJson(rawJson)
+
+            // 1. Deduplicate folders by (createdAt, nameIv) and build backupId -> localId map
+            val existingFoldersBySig = folderDao.getAllFoldersSnapshot()
+                .associateBy { it.createdAt to it.nameIv }
+
+            val folderIdMap = mutableMapOf<Long, Long>()
+            for (backupFolder in parsed.folders) {
+                val sig = backupFolder.createdAt to backupFolder.nameIv
+                val existing = existingFoldersBySig[sig]
+                val localId = existing?.id ?: folderDao.insertFolder(
+                    backupFolder.copy(id = 0L)
+                )
+                if (backupFolder.id > 0L) {
+                    folderIdMap[backupFolder.id] = localId
+                }
+            }
+
+            // 2. Deduplicate entries by (createdAt, titleIv) and remap folderId
             val existingSignatures = journalDao.getAllEntriesSnapshot()
                 .map { it.createdAt to it.titleIv }
                 .toSet()
 
-            val newEntries = parsed.filterNot { (it.createdAt to it.titleIv) in existingSignatures }
+            val newEntries = parsed.entries
+                .filterNot { (it.createdAt to it.titleIv) in existingSignatures }
+                .map { entry ->
+                    val remappedFolderId = entry.folderId?.let { folderIdMap[it] }
+                    entry.copy(id = 0L, folderId = remappedFolderId)
+                }
+
             if (newEntries.isNotEmpty()) {
                 journalDao.insertEntries(newEntries)
             }

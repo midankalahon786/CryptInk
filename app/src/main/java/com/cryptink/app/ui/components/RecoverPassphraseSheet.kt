@@ -21,6 +21,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,10 @@ fun RecoverPassphraseSheet(
     val newPasswordState = rememberTextFieldState()
     val confirmPasswordState = rememberTextFieldState()
     var localError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        sheetState.show()
+    }
 
     fun submitReset() {
         if (recoveryKeyInput.isBlank() || newPasswordState.text.isEmpty() || isVerifying) return

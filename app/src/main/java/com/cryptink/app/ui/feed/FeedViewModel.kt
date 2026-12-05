@@ -31,6 +31,7 @@ data class FeedUiState(
     val entries: List<JournalEntry> = emptyList(),
     val folders: List<JournalFolder> = emptyList(),
     val selectedFolderId: Long? = null, // null = All, -1L = Uncategorized, >0L = Folder ID
+    val searchQuery: String = "",
     val isVaultInitialized: Boolean = false,
     val isSessionAuthenticated: Boolean = false,
     val isGlobalUnlock: Boolean = false,
@@ -40,6 +41,8 @@ data class FeedUiState(
     val promptError: String? = null,
     val generatedRecoveryKey: String? = null,
     val showRecoverySheet: Boolean = false,
+    val showChangePassphraseSheet: Boolean = false,
+    val changePassphraseError: String? = null,
     val recoveryError: String? = null,
     val snackbarMessage: String? = null
 )
@@ -51,19 +54,23 @@ class FeedViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _selectedFolderId = MutableStateFlow<Long?>(null)
+    private val _searchQuery = MutableStateFlow("")
     private val _promptState = MutableStateFlow(PromptInternalState())
     private val _recoveryState = MutableStateFlow(RecoveryInternalState())
+    private val _changePassphraseState = MutableStateFlow(ChangePassphraseInternalState())
     private val _snackbarMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<FeedUiState> = combine(
         repository.observeJournalFeed(),
         repository.observeFolders(),
         _selectedFolderId,
+        _searchQuery,
         repository.observeIsVaultInitialized(),
         repository.observeBiometricStatus(),
         sessionManager.sessionState,
         _promptState,
         _recoveryState,
+        _changePassphraseState,
         _snackbarMessage
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
@@ -71,12 +78,22 @@ class FeedViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val folders = flows[1] as List<JournalFolder>
         val selectedFolder = flows[2] as Long?
-        val isInitialized = flows[3] as Boolean
-        val bioStatus = flows[4] as JournalRepository.BiometricStatus
-        val session = flows[5] as VaultSessionState
-        val prompt = flows[6] as PromptInternalState
-        val recovery = flows[7] as RecoveryInternalState
-        val snackbar = flows[8] as String?
+        val rawQuery = flows[3] as String
+        val isInitialized = flows[4] as Boolean
+        val bioStatus = flows[5] as JournalRepository.BiometricStatus
+        val session = flows[6] as VaultSessionState
+        val prompt = flows[7] as PromptInternalState
+        val recovery = flows[8] as RecoveryInternalState
+        val changePass = flows[9] as ChangePassphraseInternalState
+        val snackbar = flows[10] as String?
+
+        // Wipe in-memory search query if the vault locks
+        val activeQuery = if (session.isSessionAuthenticated) {
+            rawQuery
+        } else {
+            if (rawQuery.isNotEmpty()) _searchQuery.value = ""
+            ""
+        }
 
         val validFolderId = when {
             selectedFolder == null || selectedFolder == -1L -> selectedFolder
@@ -84,25 +101,41 @@ class FeedViewModel @Inject constructor(
             else -> null
         }
 
-        val filteredEntries = when (validFolderId) {
+        val folderFiltered = when (validFolderId) {
             null -> allEntries
             -1L -> allEntries.filter { it.folderId == null }
             else -> allEntries.filter { it.folderId == validFolderId }
         }
 
+        val trimmedQuery = activeQuery.trim()
+        val finalEntries = if (trimmedQuery.isEmpty()) {
+            folderFiltered
+        } else {
+            folderFiltered.filter { entry ->
+                entry.isDecrypted && (
+                        entry.title.contains(trimmedQuery, ignoreCase = true) ||
+                                entry.body.contains(trimmedQuery, ignoreCase = true) ||
+                                (entry.folderName?.contains(trimmedQuery, ignoreCase = true) == true)
+                        )
+            }
+        }
+
         FeedUiState(
-            entries = filteredEntries,
+            entries = finalEntries,
             folders = folders,
             selectedFolderId = validFolderId,
+            searchQuery = activeQuery,
             isVaultInitialized = isInitialized,
             isSessionAuthenticated = session.isSessionAuthenticated,
             isGlobalUnlock = session.isGlobalUnlock,
             biometricStatus = bioStatus,
             promptTarget = prompt.target,
-            isVerifying = prompt.isVerifying || recovery.isVerifying,
+            isVerifying = prompt.isVerifying || recovery.isVerifying || changePass.isVerifying,
             promptError = prompt.error,
             generatedRecoveryKey = recovery.generatedKey,
             showRecoverySheet = recovery.showSheet,
+            showChangePassphraseSheet = changePass.showSheet,
+            changePassphraseError = changePass.error,
             recoveryError = recovery.error,
             snackbarMessage = snackbar
         )
@@ -111,6 +144,16 @@ class FeedViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = FeedUiState()
     )
+
+    fun onSearchQueryChanged(query: String) {
+        if (sessionManager.sessionState.value.isSessionAuthenticated) {
+            _searchQuery.value = query
+        }
+    }
+
+    fun clearSearch() {
+        _searchQuery.value = ""
+    }
 
     fun selectFolder(folderId: Long?) {
         _selectedFolderId.value = folderId
@@ -193,6 +236,7 @@ class FeedViewModel @Inject constructor(
     }
 
     fun onLockAllTapped() {
+        _searchQuery.value = ""
         sessionManager.lockAll()
     }
 
@@ -378,6 +422,43 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    fun openChangePassphraseSheet() {
+        _promptState.update { PromptInternalState() }
+        _changePassphraseState.update { ChangePassphraseInternalState(showSheet = true) }
+    }
+
+    fun dismissChangePassphraseSheet() {
+        _changePassphraseState.update { ChangePassphraseInternalState() }
+    }
+
+    fun submitChangePassphrase(currentPassword: CharArray, newPassword: CharArray) {
+        viewModelScope.launch {
+            _changePassphraseState.update { it.copy(isVerifying = true, error = null) }
+
+            val result = repository.changeMasterPassphrase(
+                currentPassword = currentPassword,
+                newPassword = newPassword
+            )
+            currentPassword.fill('\u0000')
+            newPassword.fill('\u0000')
+
+            result.fold(
+                onSuccess = {
+                    _changePassphraseState.update { ChangePassphraseInternalState() }
+                    _snackbarMessage.value = "Master passphrase updated."
+                },
+                onFailure = { throwable ->
+                    _changePassphraseState.update {
+                        it.copy(
+                            isVerifying = false,
+                            error = throwable.message ?: "Could not update passphrase."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun exportBackupToUri(contentResolver: ContentResolver, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.exportEncryptedBackupJson().fold(
@@ -431,6 +512,12 @@ class FeedViewModel @Inject constructor(
     private data class RecoveryInternalState(
         val showSheet: Boolean = false,
         val generatedKey: String? = null,
+        val isVerifying: Boolean = false,
+        val error: String? = null
+    )
+
+    private data class ChangePassphraseInternalState(
+        val showSheet: Boolean = false,
         val isVerifying: Boolean = false,
         val error: String? = null
     )

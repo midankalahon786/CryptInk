@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,12 +31,13 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Spa
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -44,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -61,6 +64,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -71,6 +76,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cryptink.app.domain.model.JournalEntry
 import com.cryptink.app.domain.model.JournalFolder
+import com.cryptink.app.ui.components.ChangePassphraseSheet
 import com.cryptink.app.ui.components.JournalCard
 import com.cryptink.app.ui.components.RecoverPassphraseSheet
 import com.cryptink.app.ui.components.RecoveryKeyDisplayDialog
@@ -79,7 +85,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(
     onNavigateToEditor: (entryId: Long?, defaultFolderId: Long?) -> Unit,
@@ -90,12 +95,27 @@ fun FeedScreen(
     val activity = remember(context) { context.findFragmentActivity() }
     val snackbarHostState = remember { SnackbarHostState() }
     var menuExpanded by remember { mutableStateOf(false) }
+    var isSearchExpanded by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var entryToMove by remember { mutableStateOf<JournalEntry?>(null) }
     var entryToDelete by remember { mutableStateOf<JournalEntry?>(null) }
     var folderToDelete by remember { mutableStateOf<JournalFolder?>(null) }
+
+    // Collapse search bar automatically when session locks
+    LaunchedEffect(state.isSessionAuthenticated) {
+        if (!state.isSessionAuthenticated) {
+            isSearchExpanded = false
+        }
+    }
+
+    LaunchedEffect(isSearchExpanded) {
+        if (isSearchExpanded) {
+            searchFocusRequester.requestFocus()
+        }
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         state.snackbarMessage?.let { msg ->
@@ -148,6 +168,27 @@ fun FeedScreen(
                 },
                 actions = {
                     if (state.isSessionAuthenticated) {
+                        IconButton(
+                            onClick = {
+                                if (isSearchExpanded) {
+                                    viewModel.clearSearch()
+                                    isSearchExpanded = false
+                                } else {
+                                    isSearchExpanded = true
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Outlined.Search,
+                                contentDescription = if (isSearchExpanded) "Close Search" else "Search Unlocked Notes",
+                                tint = if (isSearchExpanded) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
                         IconButton(onClick = viewModel::onLockAllTapped) {
                             Icon(
                                 imageVector = Icons.Outlined.LockOpen,
@@ -230,6 +271,13 @@ fun FeedScreen(
                             )
                             if (state.isVaultInitialized) {
                                 DropdownMenuItem(
+                                    text = { Text("Change Master Passphrase") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.openChangePassphraseSheet()
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Recover Passphrase") },
                                     onClick = {
                                         menuExpanded = false
@@ -266,6 +314,51 @@ fun FeedScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // In-Memory Plaintext Search Bar (Active Session Only)
+            AnimatedVisibility(visible = isSearchExpanded && state.isSessionAuthenticated) {
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = viewModel::onSearchQueryChanged,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .focusRequester(searchFocusRequester),
+                    placeholder = {
+                        Text(
+                            text = "Search unlocked notes & folders...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    trailingIcon = if (state.searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = viewModel::clearSearch) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear search"
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    )
+                )
+            }
+
             // Encrypted Folder Filter Strip
             if (state.folders.isNotEmpty() || state.isSessionAuthenticated) {
                 LazyRow(
@@ -357,6 +450,7 @@ fun FeedScreen(
             }
 
             if (state.entries.isEmpty()) {
+                val isSearching = state.searchQuery.isNotBlank()
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -371,7 +465,7 @@ fun FeedScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Outlined.Spa,
+                                imageVector = if (isSearching) Icons.Outlined.SearchOff else Icons.Outlined.Spa,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(34.dp)
@@ -380,10 +474,10 @@ fun FeedScreen(
                     }
                     Spacer(modifier = Modifier.height(22.dp))
                     Text(
-                        text = if (state.selectedFolderId != null) {
-                            "No notes in this folder yet"
-                        } else {
-                            "A quiet space for your thoughts"
+                        text = when {
+                            isSearching -> "No matching unlocked notes"
+                            state.selectedFolderId != null -> "No notes in this folder yet"
+                            else -> "A quiet space for your thoughts"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -391,7 +485,10 @@ fun FeedScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Tap + below to write a new encrypted note.",
+                        text = when {
+                            isSearching -> "Only decrypted entries in this session are searchable."
+                            else -> "Tap + below to write a new encrypted note."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -626,7 +723,7 @@ fun FeedScreen(
                 onBiometricClick = if (canUseBiometrics) {
                     { unlockAll ->
                         viewModel.unlockWithBiometrics(
-                            activity = activity!!,
+                            activity = activity,
                             unlockAll = unlockAll,
                             onNewEntryAuthorized = { onNavigateToEditor(null, activeNewEntryFolderId) }
                         )
@@ -662,6 +759,15 @@ fun FeedScreen(
                 errorMessage = state.recoveryError,
                 onDismiss = viewModel::dismissRecoverySheet,
                 onSubmitRecovery = viewModel::submitRecoveryReset
+            )
+        }
+
+        if (state.showChangePassphraseSheet) {
+            ChangePassphraseSheet(
+                isVerifying = state.isVerifying,
+                errorMessage = state.changePassphraseError,
+                onDismiss = viewModel::dismissChangePassphraseSheet,
+                onSubmitChange = viewModel::submitChangePassphrase
             )
         }
     }

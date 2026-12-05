@@ -1,5 +1,6 @@
 package com.cryptink.app.core.backup
 
+import com.cryptink.app.data.local.FolderEntity
 import com.cryptink.app.data.local.JournalEntity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,61 +10,129 @@ import javax.inject.Singleton
 @Singleton
 class EncryptedBackupManager @Inject constructor() {
 
+    data class ParsedBackup(
+        val folders: List<FolderEntity>,
+        val entries: List<JournalEntity>
+    )
+
     companion object {
-        private const val FORMAT_IDENTIFIER = "cryptink_encrypted_backup"
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
+        private const val APP_IDENTIFIER = "CryptInk"
     }
 
-    fun serializeToJson(entities: List<JournalEntity>): String {
-        val entriesArray = JSONArray()
-        for (entity in entities) {
-            val item = JSONObject().apply {
-                put("createdAt", entity.createdAt)
-                put("updatedAt", entity.updatedAt)
-                put("salt", entity.salt)
-                put("titleIv", entity.titleIv)
-                put("encryptedTitle", entity.encryptedTitle)
-                put("bodyIv", entity.bodyIv)
-                put("encryptedBody", entity.encryptedBody)
-            }
-            entriesArray.put(item)
-        }
-
+    fun serializeToJson(
+        folders: List<FolderEntity>,
+        entries: List<JournalEntity>
+    ): String {
         val root = JSONObject().apply {
-            put("format", FORMAT_IDENTIFIER)
+            put("app", APP_IDENTIFIER)
             put("version", SCHEMA_VERSION)
             put("exportedAt", System.currentTimeMillis())
-            put("entryCount", entities.size)
-            put("entries", entriesArray)
+            put("folderCount", folders.size)
+            put("entryCount", entries.size)
         }
+
+        val foldersArray = JSONArray()
+        folders.forEach { folder ->
+            val obj = JSONObject().apply {
+                put("id", folder.id)
+                put("nameIv", folder.nameIv)
+                put("encryptedName", folder.encryptedName)
+                put("createdAt", folder.createdAt)
+            }
+            foldersArray.put(obj)
+        }
+        root.put("folders", foldersArray)
+
+        val entriesArray = JSONArray()
+        entries.forEach { entry ->
+            val obj = JSONObject().apply {
+                if (entry.folderId != null) {
+                    put("folderId", entry.folderId)
+                }
+                put("createdAt", entry.createdAt)
+                put("updatedAt", entry.updatedAt)
+                put("salt", entry.salt)
+                put("titleIv", entry.titleIv)
+                put("encryptedTitle", entry.encryptedTitle)
+                put("bodyIv", entry.bodyIv)
+                put("encryptedBody", entry.encryptedBody)
+            }
+            entriesArray.put(obj)
+        }
+        root.put("entries", entriesArray)
 
         return root.toString(2)
     }
 
-    fun parseFromJson(rawJson: String): List<JournalEntity> {
+    fun parseFromJson(rawJson: String): ParsedBackup {
         val root = JSONObject(rawJson)
-        val format = root.optString("format")
-        require(format == FORMAT_IDENTIFIER) { "Invalid CryptInk backup file." }
+        val app = root.optString("app")
+        require(app == APP_IDENTIFIER) { "Invalid backup file: unrecognized app header." }
 
-        val entriesArray = root.getJSONArray("entries")
-        val result = ArrayList<JournalEntity>(entriesArray.length())
+        val version = root.optInt("version", 1)
+        require(version in 1..SCHEMA_VERSION) { "Unsupported backup version: $version" }
 
+        val folders = mutableListOf<FolderEntity>()
+        val foldersArray = root.optJSONArray("folders")
+        if (foldersArray != null) {
+            for (i in 0 until foldersArray.length()) {
+                val obj = foldersArray.getJSONObject(i)
+                val nameIv = obj.getString("nameIv")
+                val encryptedName = obj.getString("encryptedName")
+                require(nameIv.isNotBlank() && encryptedName.isNotBlank()) {
+                    "Corrupted encrypted folder at index $i"
+                }
+                folders.add(
+                    FolderEntity(
+                        id = obj.optLong("id", 0L),
+                        nameIv = nameIv,
+                        encryptedName = encryptedName,
+                        createdAt = obj.getLong("createdAt")
+                    )
+                )
+            }
+        }
+
+        val entriesArray = root.optJSONArray("entries")
+            ?: throw IllegalArgumentException("Invalid backup file: missing entries array.")
+
+        val entries = mutableListOf<JournalEntity>()
         for (i in 0 until entriesArray.length()) {
-            val item = entriesArray.getJSONObject(i)
-            result.add(
+            val obj = entriesArray.getJSONObject(i)
+            val titleIv = obj.getString("titleIv")
+            val encryptedTitle = obj.getString("encryptedTitle")
+            val bodyIv = obj.getString("bodyIv")
+            val encryptedBody = obj.getString("encryptedBody")
+
+            require(titleIv.isNotBlank() && encryptedTitle.isNotBlank()) {
+                "Corrupted entry title at index $i"
+            }
+            require(bodyIv.isNotBlank() && encryptedBody.isNotBlank()) {
+                "Corrupted entry body at index $i"
+            }
+
+            val rawFolderId = if (obj.has("folderId") && !obj.isNull("folderId")) {
+                obj.getLong("folderId")
+            } else {
+                null
+            }
+
+            entries.add(
                 JournalEntity(
-                    id = 0L, // Let Room auto-generate IDs to avoid primary-key collisions
-                    createdAt = item.getLong("createdAt"),
-                    updatedAt = item.getLong("updatedAt"),
-                    salt = item.getString("salt"),
-                    titleIv = item.getString("titleIv"),
-                    encryptedTitle = item.getString("encryptedTitle"),
-                    bodyIv = item.getString("bodyIv"),
-                    encryptedBody = item.getString("encryptedBody")
+                    id = 0,
+                    folderId = rawFolderId,
+                    createdAt = obj.getLong("createdAt"),
+                    updatedAt = obj.optLong("updatedAt", obj.getLong("createdAt")),
+                    salt = obj.optString("salt", ""),
+                    titleIv = titleIv,
+                    encryptedTitle = encryptedTitle,
+                    bodyIv = bodyIv,
+                    encryptedBody = encryptedBody
                 )
             )
         }
 
-        return result
+        return ParsedBackup(folders = folders, entries = entries)
     }
 }

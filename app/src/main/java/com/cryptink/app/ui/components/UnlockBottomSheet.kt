@@ -71,6 +71,7 @@ fun UnlockBottomSheet(
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        sheetState.show()
         if (!showBiometricButton) {
             focusRequester.requestFocus()
         }

@@ -17,4 +17,7 @@ interface FolderDao {
 
     @Delete
     suspend fun deleteFolder(folder: FolderEntity)
+
+    @Query("SELECT * FROM folders ORDER BY createdAt ASC")
+    suspend fun getAllFoldersSnapshot(): List<FolderEntity>
 }
