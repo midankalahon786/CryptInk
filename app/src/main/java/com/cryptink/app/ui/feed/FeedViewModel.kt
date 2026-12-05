@@ -9,6 +9,7 @@ import com.cryptink.app.core.crypto.KeySessionManager
 import com.cryptink.app.core.crypto.VaultSessionState
 import com.cryptink.app.data.repository.JournalRepository
 import com.cryptink.app.domain.model.JournalEntry
+import com.cryptink.app.domain.model.JournalFolder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,8 @@ sealed interface UnlockPromptTarget {
 
 data class FeedUiState(
     val entries: List<JournalEntry> = emptyList(),
+    val folders: List<JournalFolder> = emptyList(),
+    val selectedFolderId: Long? = null, // null = All, -1L = Uncategorized, >0L = Folder ID
     val isVaultInitialized: Boolean = false,
     val isSessionAuthenticated: Boolean = false,
     val isGlobalUnlock: Boolean = false,
@@ -47,12 +50,15 @@ class FeedViewModel @Inject constructor(
     private val sessionManager: KeySessionManager
 ) : ViewModel() {
 
+    private val _selectedFolderId = MutableStateFlow<Long?>(null)
     private val _promptState = MutableStateFlow(PromptInternalState())
     private val _recoveryState = MutableStateFlow(RecoveryInternalState())
     private val _snackbarMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<FeedUiState> = combine(
         repository.observeJournalFeed(),
+        repository.observeFolders(),
+        _selectedFolderId,
         repository.observeIsVaultInitialized(),
         repository.observeBiometricStatus(),
         sessionManager.sessionState,
@@ -61,16 +67,33 @@ class FeedViewModel @Inject constructor(
         _snackbarMessage
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
-        val entries = flows[0] as List<JournalEntry>
-        val isInitialized = flows[1] as Boolean
-        val bioStatus = flows[2] as JournalRepository.BiometricStatus
-        val session = flows[3] as VaultSessionState
-        val prompt = flows[4] as PromptInternalState
-        val recovery = flows[5] as RecoveryInternalState
-        val snackbar = flows[6] as String?
+        val allEntries = flows[0] as List<JournalEntry>
+        @Suppress("UNCHECKED_CAST")
+        val folders = flows[1] as List<JournalFolder>
+        val selectedFolder = flows[2] as Long?
+        val isInitialized = flows[3] as Boolean
+        val bioStatus = flows[4] as JournalRepository.BiometricStatus
+        val session = flows[5] as VaultSessionState
+        val prompt = flows[6] as PromptInternalState
+        val recovery = flows[7] as RecoveryInternalState
+        val snackbar = flows[8] as String?
+
+        val validFolderId = when {
+            selectedFolder == null || selectedFolder == -1L -> selectedFolder
+            folders.any { it.id == selectedFolder } -> selectedFolder
+            else -> null
+        }
+
+        val filteredEntries = when (validFolderId) {
+            null -> allEntries
+            -1L -> allEntries.filter { it.folderId == null }
+            else -> allEntries.filter { it.folderId == validFolderId }
+        }
 
         FeedUiState(
-            entries = entries,
+            entries = filteredEntries,
+            folders = folders,
+            selectedFolderId = validFolderId,
             isVaultInitialized = isInitialized,
             isSessionAuthenticated = session.isSessionAuthenticated,
             isGlobalUnlock = session.isGlobalUnlock,
@@ -88,6 +111,52 @@ class FeedViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = FeedUiState()
     )
+
+    fun selectFolder(folderId: Long?) {
+        _selectedFolderId.value = folderId
+    }
+
+    fun createFolder(name: String) {
+        viewModelScope.launch {
+            repository.createFolder(name).fold(
+                onSuccess = { newFolderId ->
+                    _selectedFolderId.value = newFolderId
+                    _snackbarMessage.value = "Folder created."
+                },
+                onFailure = { e ->
+                    _snackbarMessage.value = e.message ?: "Could not create folder."
+                }
+            )
+        }
+    }
+
+    fun deleteFolder(folderId: Long) {
+        viewModelScope.launch {
+            repository.deleteFolder(folderId)
+            if (_selectedFolderId.value == folderId) {
+                _selectedFolderId.value = null
+            }
+            _snackbarMessage.value = "Folder deleted. Notes moved to Uncategorized."
+        }
+    }
+
+    fun moveEntryToFolder(entryId: Long, folderId: Long?) {
+        viewModelScope.launch {
+            repository.moveEntryToFolder(entryId, folderId)
+            _snackbarMessage.value = if (folderId == null) {
+                "Moved to Uncategorized."
+            } else {
+                "Moved to folder."
+            }
+        }
+    }
+
+    fun deleteEntry(entryId: Long) {
+        viewModelScope.launch {
+            repository.deleteEntry(entryId)
+            _snackbarMessage.value = "Entry deleted."
+        }
+    }
 
     fun onEntryTapped(entry: JournalEntry, onNavigateToEditor: (Long) -> Unit) {
         if (entry.isDecrypted) {

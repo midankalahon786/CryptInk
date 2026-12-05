@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cryptink.app.core.crypto.KeySessionManager
 import com.cryptink.app.data.repository.JournalRepository
+import com.cryptink.app.domain.model.JournalFolder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,8 @@ import javax.inject.Inject
 
 data class EditorUiState(
     val entryId: Long? = null,
+    val folderId: Long? = null,
+    val availableFolders: List<JournalFolder> = emptyList(),
     val title: String = "",
     val body: String = "",
     val isSaving: Boolean = false,
@@ -29,17 +32,32 @@ class EditorViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val entryIdArg: Long? = savedStateHandle.get<Long>("entryId")?.takeIf { it > 0L }
+    private val defaultFolderIdArg: Long? = savedStateHandle.get<Long>("folderId")?.takeIf { it > 0L }
 
-    private val _uiState = MutableStateFlow(EditorUiState(entryId = entryIdArg))
+    private val _uiState = MutableStateFlow(
+        EditorUiState(entryId = entryIdArg, folderId = defaultFolderIdArg)
+    )
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            repository.observeFolders().collect { folders ->
+                _uiState.update { state ->
+                    state.copy(availableFolders = folders.filter { it.isDecrypted })
+                }
+            }
+        }
+
         if (entryIdArg != null) {
             viewModelScope.launch {
                 val existing = repository.getDecryptedEntry(entryIdArg)
                 if (existing != null && existing.isDecrypted) {
                     _uiState.update {
-                        it.copy(title = existing.title, body = existing.body)
+                        it.copy(
+                            folderId = existing.folderId,
+                            title = existing.title,
+                            body = existing.body
+                        )
                     }
                 }
             }
@@ -52,6 +70,10 @@ class EditorViewModel @Inject constructor(
 
     fun onBodyChanged(newBody: String) {
         _uiState.update { it.copy(body = newBody) }
+    }
+
+    fun onFolderSelected(folderId: Long?) {
+        _uiState.update { it.copy(folderId = folderId) }
     }
 
     fun saveEntry(onSaved: () -> Unit) {
@@ -71,10 +93,20 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, error = null) }
             val result = if (current.entryId == null) {
-                repository.createEntry(current.title, current.body, activeDek)
-                    .map { Unit }
+                repository.createEntry(
+                    title = current.title,
+                    body = current.body,
+                    dek = activeDek,
+                    folderId = current.folderId
+                ).map { Unit }
             } else {
-                repository.updateEntry(current.entryId, current.title, current.body, activeDek)
+                repository.updateEntry(
+                    entryId = current.entryId,
+                    newTitle = current.title,
+                    newBody = current.body,
+                    dek = activeDek,
+                    folderId = current.folderId
+                )
             }
 
             result.fold(

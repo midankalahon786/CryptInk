@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,34 +12,45 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Spa
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -50,11 +62,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cryptink.app.domain.model.JournalEntry
+import com.cryptink.app.domain.model.JournalFolder
 import com.cryptink.app.ui.components.JournalCard
 import com.cryptink.app.ui.components.RecoverPassphraseSheet
 import com.cryptink.app.ui.components.RecoveryKeyDisplayDialog
@@ -66,7 +82,7 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(
-    onNavigateToEditor: (Long?) -> Unit,
+    onNavigateToEditor: (entryId: Long?, defaultFolderId: Long?) -> Unit,
     viewModel: FeedViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -74,6 +90,12 @@ fun FeedScreen(
     val activity = remember(context) { context.findFragmentActivity() }
     val snackbarHostState = remember { SnackbarHostState() }
     var menuExpanded by remember { mutableStateOf(false) }
+
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var entryToMove by remember { mutableStateOf<JournalEntry?>(null) }
+    var entryToDelete by remember { mutableStateOf<JournalEntry?>(null) }
+    var folderToDelete by remember { mutableStateOf<JournalFolder?>(null) }
 
     LaunchedEffect(state.snackbarMessage) {
         state.snackbarMessage?.let { msg ->
@@ -97,6 +119,8 @@ fun FeedScreen(
             viewModel.importBackupFromUri(context.contentResolver, uri)
         }
     }
+
+    val activeNewEntryFolderId = state.selectedFolderId?.takeIf { it > 0L }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -153,6 +177,17 @@ fun FeedScreen(
                             onDismissRequest = { menuExpanded = false },
                             shape = RoundedCornerShape(16.dp)
                         ) {
+                            if (state.isSessionAuthenticated) {
+                                DropdownMenuItem(
+                                    text = { Text("New Folder") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        newFolderName = ""
+                                        showCreateFolderDialog = true
+                                    }
+                                )
+                            }
+
                             if (state.biometricStatus.isHardwareAvailable && state.isSessionAuthenticated) {
                                 if (state.biometricStatus.isEnabled) {
                                     DropdownMenuItem(
@@ -217,74 +252,322 @@ fun FeedScreen(
                     pressedElevation = 4.dp
                 ),
                 onClick = {
-                    viewModel.onNewEntryTapped { onNavigateToEditor(null) }
+                    viewModel.onNewEntryTapped {
+                        onNavigateToEditor(null, activeNewEntryFolderId)
+                    }
                 }
             ) {
                 Icon(Icons.Default.Add, contentDescription = "New Encrypted Entry")
             }
         }
     ) { innerPadding ->
-        if (state.entries.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 36.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.size(76.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            // Encrypted Folder Filter Strip
+            if (state.folders.isNotEmpty() || state.isSessionAuthenticated) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Spa,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(34.dp)
+                    item(key = "all") {
+                        FilterChip(
+                            selected = state.selectedFolderId == null,
+                            onClick = { viewModel.selectFolder(null) },
+                            label = { Text("All") },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+
+                    if (state.folders.isNotEmpty()) {
+                        item(key = "uncategorized") {
+                            FilterChip(
+                                selected = state.selectedFolderId == -1L,
+                                onClick = { viewModel.selectFolder(-1L) },
+                                label = { Text("Uncategorized") },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                        }
+                    }
+
+                    items(items = state.folders, key = { it.id }) { folder ->
+                        val isSelected = state.selectedFolderId == folder.id
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { viewModel.selectFolder(folder.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (folder.isDecrypted) Icons.Outlined.Folder else Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (folder.isDecrypted) folder.name else folder.name.take(8),
+                                    style = if (folder.isDecrypted) {
+                                        MaterialTheme.typography.labelLarge
+                                    } else {
+                                        MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingIcon = if (isSelected && folder.isDecrypted) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Delete folder",
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { folderToDelete = folder }
+                                    )
+                                }
+                            } else {
+                                null
+                            }
+                        )
+                    }
+
+                    if (state.isSessionAuthenticated) {
+                        item(key = "new_folder") {
+                            AssistChip(
+                                onClick = {
+                                    newFolderName = ""
+                                    showCreateFolderDialog = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CreateNewFolder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("Folder") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.entries.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.size(76.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Spa,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(22.dp))
+                    Text(
+                        text = if (state.selectedFolderId != null) {
+                            "No notes in this folder yet"
+                        } else {
+                            "A quiet space for your thoughts"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Tap + below to write a new encrypted note.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(
+                        items = state.entries,
+                        key = { it.id }
+                    ) { entry ->
+                        JournalCard(
+                            entry = entry,
+                            onCardClick = { tapped ->
+                                viewModel.onEntryTapped(tapped) { id ->
+                                    onNavigateToEditor(id, tapped.folderId)
+                                }
+                            },
+                            onEditClick = { id -> onNavigateToEditor(id, entry.folderId) },
+                            onMoveToFolderClick = { target -> entryToMove = target },
+                            onDeleteClick = { target -> entryToDelete = target },
+                            onLockEntryClick = viewModel::onLockSingleEntryTapped
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(22.dp))
-                Text(
-                    text = "A quiet space for your thoughts",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Tap + below to write your first encrypted note.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                items(
-                    items = state.entries,
-                    key = { it.id }
-                ) { entry ->
-                    JournalCard(
-                        entry = entry,
-                        onCardClick = { tapped ->
-                            viewModel.onEntryTapped(tapped) { id ->
-                                onNavigateToEditor(id)
-                            }
-                        },
-                        onLockEntryClick = viewModel::onLockSingleEntryTapped
+        }
+
+        // Create Folder Dialog
+        if (showCreateFolderDialog) {
+            AlertDialog(
+                onDismissRequest = { showCreateFolderDialog = false },
+                title = { Text("New Encrypted Folder") },
+                text = {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        label = { Text("Folder name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (newFolderName.isNotBlank()) {
+                                viewModel.createFolder(newFolderName)
+                                showCreateFolderDialog = false
+                            }
+                        }
+                    ) {
+                        Text("Create")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateFolderDialog = false }) {
+                        Text("Cancel")
+                    }
                 }
-            }
+            )
+        }
+
+        // Move Entry to Folder Dialog
+        entryToMove?.let { targetEntry ->
+            AlertDialog(
+                onDismissRequest = { entryToMove = null },
+                title = { Text("Move to Folder") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.moveEntryToFolder(targetEntry.id, null)
+                                    entryToMove = null
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = targetEntry.folderId == null,
+                                onClick = {
+                                    viewModel.moveEntryToFolder(targetEntry.id, null)
+                                    entryToMove = null
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Uncategorized")
+                        }
+
+                        state.folders.filter { it.isDecrypted }.forEach { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.moveEntryToFolder(targetEntry.id, folder.id)
+                                        entryToMove = null
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = targetEntry.folderId == folder.id,
+                                    onClick = {
+                                        viewModel.moveEntryToFolder(targetEntry.id, folder.id)
+                                        entryToMove = null
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(folder.name)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { entryToMove = null }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        // Delete Entry Confirmation Dialog
+        entryToDelete?.let { targetEntry ->
+            AlertDialog(
+                onDismissRequest = { entryToDelete = null },
+                title = { Text("Delete Entry?") },
+                text = {
+                    Text("This encrypted note will be permanently deleted from your device.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteEntry(targetEntry.id)
+                            entryToDelete = null
+                        }
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { entryToDelete = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        // Delete Folder Confirmation Dialog
+        folderToDelete?.let { targetFolder ->
+            AlertDialog(
+                onDismissRequest = { folderToDelete = null },
+                title = { Text("Delete \"${targetFolder.name}\"?") },
+                text = {
+                    Text("Your notes inside this folder will NOT be deleted—they will move to Uncategorized.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.deleteFolder(targetFolder.id)
+                            folderToDelete = null
+                        }
+                    ) {
+                        Text("Delete Folder", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { folderToDelete = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         state.promptTarget?.let { target ->
@@ -345,7 +628,7 @@ fun FeedScreen(
                         viewModel.unlockWithBiometrics(
                             activity = activity!!,
                             unlockAll = unlockAll,
-                            onNewEntryAuthorized = { onNavigateToEditor(null) }
+                            onNewEntryAuthorized = { onNavigateToEditor(null, activeNewEntryFolderId) }
                         )
                     }
                 } else {
@@ -356,7 +639,7 @@ fun FeedScreen(
                     viewModel.submitPassword(
                         password = password,
                         unlockAll = unlockAll,
-                        onNewEntryAuthorized = { onNavigateToEditor(null) }
+                        onNewEntryAuthorized = { onNavigateToEditor(null, activeNewEntryFolderId) }
                     )
                 }
             )
@@ -367,7 +650,7 @@ fun FeedScreen(
                 recoveryKey = key,
                 onConfirmedSaved = {
                     viewModel.onRecoveryKeySavedConfirmed {
-                        onNavigateToEditor(null)
+                        onNavigateToEditor(null, activeNewEntryFolderId)
                     }
                 }
             )

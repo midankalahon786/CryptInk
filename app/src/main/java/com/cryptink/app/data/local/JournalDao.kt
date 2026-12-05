@@ -23,6 +23,9 @@ interface JournalDao {
     @Query("SELECT * FROM journal_entries ORDER BY createdAt ASC")
     suspend fun getAllEntriesSnapshot(): List<JournalEntity>
 
+    @Query("UPDATE journal_entries SET folderId = :folderId, updatedAt = :updatedAt WHERE id = :entryId")
+    suspend fun updateEntryFolder(entryId: Long, folderId: Long?, updatedAt: Long)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntries(entries: List<JournalEntity>): List<Long>
 

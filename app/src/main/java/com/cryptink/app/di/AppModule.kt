@@ -3,6 +3,7 @@ package com.cryptink.app.di
 import android.content.Context
 import androidx.room.Room
 import com.cryptink.app.data.local.CryptInkDatabase
+import com.cryptink.app.data.local.FolderDao
 import com.cryptink.app.data.local.JournalDao
 import com.cryptink.app.data.local.VaultMetadataDao
 import dagger.Module
@@ -41,4 +42,8 @@ object AppModule {
     fun provideVaultMetadataDao(database: CryptInkDatabase): VaultMetadataDao {
         return database.vaultMetadataDao()
     }
+
+    @Provides
+    @Singleton
+    fun provideFolderDao(database: CryptInkDatabase): FolderDao = database.folderDao()
 }

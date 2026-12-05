@@ -6,17 +6,21 @@ import com.cryptink.app.core.crypto.CryptoManager
 import com.cryptink.app.core.crypto.KeySessionManager
 import com.cryptink.app.core.crypto.VaultSessionState
 import com.cryptink.app.core.security.BiometricCryptoManager
+import com.cryptink.app.data.local.FolderDao
+import com.cryptink.app.data.local.FolderEntity
 import com.cryptink.app.data.local.JournalDao
 import com.cryptink.app.data.local.JournalEntity
 import com.cryptink.app.data.local.VaultMetadataDao
 import com.cryptink.app.data.local.VaultMetadataEntity
 import com.cryptink.app.domain.model.JournalEntry
+import com.cryptink.app.domain.model.JournalFolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import javax.crypto.AEADBadTagException
@@ -31,7 +35,8 @@ class JournalRepository @Inject constructor(
     private val cryptoManager: CryptoManager,
     private val biometricCryptoManager: BiometricCryptoManager,
     private val sessionManager: KeySessionManager,
-    private val backupManager: EncryptedBackupManager
+    private val backupManager: EncryptedBackupManager,
+    private val folderDao: FolderDao
 ) {
 
     companion object {
@@ -47,16 +52,14 @@ class JournalRepository @Inject constructor(
 
     fun observeIsVaultInitialized(): Flow<Boolean> = vaultMetadataDao.observeIsInitialized()
 
-    /**
-     * Emits journal entries in either scrambled Base64 form or decrypted plaintext
-     * depending on the current in-memory session state.
-     */
     fun observeJournalFeed(): Flow<List<JournalEntry>> {
         return combine(
             journalDao.observeAllEntries(),
+            observeFolders(),
             sessionManager.sessionState
-        ) { entities, session ->
-            mapEntitiesToUiModels(entities, session)
+        ) { entities, folders, session ->
+            val folderMap = folders.associateBy { it.id }
+            mapEntitiesToUiModels(entities, folderMap, session)
         }
     }
 
@@ -75,6 +78,30 @@ class JournalRepository @Inject constructor(
                     isEnabled = true,
                     isPassphraseReminderDue = reminderDue
                 )
+            }
+        }
+    }
+
+    fun observeFolders(): Flow<List<JournalFolder>> {
+        return combine(
+            folderDao.observeAllFolders(),
+            sessionManager.sessionState
+        ) { folders, session ->
+            val dek = session.activeDek
+            folders.map { folder ->
+                if (dek != null && session.isSessionAuthenticated) {
+                    try {
+                        JournalFolder(
+                            id = folder.id,
+                            name = cryptoManager.decrypt(folder.encryptedName, folder.nameIv, dek),
+                            isDecrypted = true
+                        )
+                    } catch (e: Exception) {
+                        JournalFolder(id = folder.id, name = folder.encryptedName, isDecrypted = false)
+                    }
+                } else {
+                    JournalFolder(id = folder.id, name = folder.encryptedName, isDecrypted = false)
+                }
             }
         }
     }
@@ -139,6 +166,7 @@ class JournalRepository @Inject constructor(
 
     private suspend fun mapEntitiesToUiModels(
         entities: List<JournalEntity>,
+        folderMap: Map<Long, JournalFolder>,
         session: VaultSessionState
     ): List<JournalEntry> = withContext(Dispatchers.Default) {
         val dek = session.activeDek ?: return@withContext entities.map { it.toLockedModel() }
@@ -147,7 +175,7 @@ class JournalRepository @Inject constructor(
             entities.map { entity ->
                 async {
                     if (session.isEntryUnlocked(entity.id)) {
-                        decryptEntityOrFallback(entity, dek)
+                        decryptEntityOrFallback(entity, folderMap, dek)
                     } else {
                         entity.toLockedModel()
                     }
@@ -158,14 +186,18 @@ class JournalRepository @Inject constructor(
 
     private fun decryptEntityOrFallback(
         entity: JournalEntity,
+        folderMap: Map<Long, JournalFolder>,
         dek: SecretKey
     ): JournalEntry {
         return try {
             val plainTitle = cryptoManager.decrypt(entity.encryptedTitle, entity.titleIv, dek)
             val plainBody = cryptoManager.decrypt(entity.encryptedBody, entity.bodyIv, dek)
+            val folder = entity.folderId?.let { folderMap[it] }
 
             JournalEntry(
                 id = entity.id,
+                folderId = entity.folderId,
+                folderName = folder?.name,
                 title = plainTitle,
                 body = plainBody,
                 createdAt = entity.createdAt,
@@ -177,10 +209,6 @@ class JournalRepository @Inject constructor(
         }
     }
 
-    /**
-     * First-Time Setup: Generates a 256-bit DEK and a 24-char Recovery Key, wraps the DEK
-     * under both KEKs, stores metadata in Room, unlocks the session, and returns the Recovery Key.
-     */
     suspend fun initializeVault(password: CharArray): Result<String> = withContext(Dispatchers.Default) {
         try {
             val dek = cryptoManager.generateDataEncryptionKey()
@@ -215,10 +243,6 @@ class JournalRepository @Inject constructor(
         }
     }
 
-    /**
-     * Unwraps the DEK using the user's passphrase, resets the passphrase reminder timer,
-     * and unlocks either a single entry or the entire feed.
-     */
     suspend fun verifyAndUnlock(
         password: CharArray,
         targetEntryId: Long?,
@@ -257,10 +281,6 @@ class JournalRepository @Inject constructor(
         }
     }
 
-    /**
-     * Unwraps the DEK using the 24-character Recovery Key, re-wraps it with the new passphrase,
-     * updates vault_metadata, resets the reminder timer, and unlocks the session.
-     */
     suspend fun recoverAndResetPassphrase(
         recoveryKey: CharArray,
         newPassword: CharArray
@@ -306,13 +326,11 @@ class JournalRepository @Inject constructor(
         }
     }
 
-    /**
-     * Encrypts and inserts a new journal entry using the active session DEK.
-     */
     suspend fun createEntry(
         title: String,
         body: String,
-        dek: SecretKey
+        dek: SecretKey,
+        folderId: Long? = null
     ): Result<Long> = withContext(Dispatchers.Default) {
         try {
             val now = System.currentTimeMillis()
@@ -322,6 +340,7 @@ class JournalRepository @Inject constructor(
             val encryptedBodyPayload = cryptoManager.encrypt(body, dek, emptySalt)
 
             val entity = JournalEntity(
+                folderId = folderId,
                 createdAt = now,
                 updatedAt = now,
                 salt = "",
@@ -339,14 +358,12 @@ class JournalRepository @Inject constructor(
         }
     }
 
-    /**
-     * Re-encrypts an edited entry with fresh IVs using the active session DEK.
-     */
     suspend fun updateEntry(
         entryId: Long,
         newTitle: String,
         newBody: String,
-        dek: SecretKey
+        dek: SecretKey,
+        folderId: Long? = null
     ): Result<Unit> = withContext(Dispatchers.Default) {
         try {
             val existing = journalDao.getEntryById(entryId)
@@ -357,6 +374,7 @@ class JournalRepository @Inject constructor(
             val encryptedBodyPayload = cryptoManager.encrypt(newBody, dek, emptySalt)
 
             val updatedEntity = existing.copy(
+                folderId = folderId,
                 updatedAt = System.currentTimeMillis(),
                 titleIv = encryptedTitlePayload.iv,
                 encryptedTitle = encryptedTitlePayload.cipherText,
@@ -375,7 +393,8 @@ class JournalRepository @Inject constructor(
         val entity = journalDao.getEntryById(entryId) ?: return@withContext null
         val dek = sessionManager.sessionState.value.activeDek
         if (dek != null && sessionManager.sessionState.value.isEntryUnlocked(entryId)) {
-            decryptEntityOrFallback(entity, dek)
+            val folderMap = observeFolders().first().associateBy { it.id }
+            decryptEntityOrFallback(entity, folderMap, dek)
         } else {
             entity.toLockedModel()
         }
@@ -414,9 +433,47 @@ class JournalRepository @Inject constructor(
         sessionManager.lockEntry(entryId)
     }
 
+    suspend fun createFolder(name: String): Result<Long> = withContext(Dispatchers.Default) {
+        try {
+            val dek = sessionManager.sessionState.value.activeDek
+                ?: return@withContext Result.failure(IllegalStateException("Unlock vault first to create a folder."))
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Folder name cannot be empty."))
+            }
+            val payload = cryptoManager.encrypt(trimmed, dek, ByteArray(0))
+            val id = folderDao.insertFolder(
+                FolderEntity(
+                    nameIv = payload.iv,
+                    encryptedName = payload.cipherText,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            Result.success(id)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteFolder(folderId: Long) = withContext(Dispatchers.IO) {
+        folderDao.deleteFolder(
+            FolderEntity(id = folderId, nameIv = "", encryptedName = "", createdAt = 0L)
+        )
+    }
+
+    suspend fun moveEntryToFolder(entryId: Long, folderId: Long?) = withContext(Dispatchers.IO) {
+        journalDao.updateEntryFolder(
+            entryId = entryId,
+            folderId = folderId,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
     private fun JournalEntity.toLockedModel(): JournalEntry {
         return JournalEntry(
             id = id,
+            folderId = folderId,
+            folderName = null,
             title = encryptedTitle,
             body = encryptedBody,
             createdAt = createdAt,

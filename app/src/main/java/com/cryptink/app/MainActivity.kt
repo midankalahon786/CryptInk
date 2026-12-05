@@ -65,7 +65,6 @@ fun CryptInkNavHost(sessionManager: KeySessionManager) {
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStackEntry?.destination?.route
 
-    // If the vault locks while the user is on EditorScreen, immediately pop back to the scrambled feed
     LaunchedEffect(sessionState.isSessionAuthenticated, currentRoute) {
         if (!sessionState.isSessionAuthenticated && currentRoute?.startsWith("editor") == true) {
             navController.popBackStack(route = "feed", inclusive = false)
@@ -78,17 +77,22 @@ fun CryptInkNavHost(sessionManager: KeySessionManager) {
     ) {
         composable(route = "feed") {
             FeedScreen(
-                onNavigateToEditor = { entryId ->
+                onNavigateToEditor = { entryId, defaultFolderId ->
                     val targetId = entryId ?: -1L
-                    navController.navigate("editor/$targetId")
+                    val folderArg = defaultFolderId ?: -1L
+                    navController.navigate("editor/$targetId?folderId=$folderArg")
                 }
             )
         }
 
         composable(
-            route = "editor/{entryId}",
+            route = "editor/{entryId}?folderId={folderId}",
             arguments = listOf(
                 navArgument("entryId") {
+                    type = NavType.LongType
+                    defaultValue = -1L
+                },
+                navArgument("folderId") {
                     type = NavType.LongType
                     defaultValue = -1L
                 }
